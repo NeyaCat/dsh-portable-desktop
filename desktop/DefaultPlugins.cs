@@ -23,6 +23,7 @@ internal sealed class RecommendedPlugin
 // selection. Required plugins (market, proxy, network) are always included.
 internal static class DefaultPlugins
 {
+    internal static string NodeOverride;
     private static IntPtr installJob;
     private static bool cancelled;
     private static readonly object jobLock = new object();
@@ -110,6 +111,7 @@ internal static class DefaultPlugins
         ProxyBridge bridge, Action<string> log, List<string> names, bool mirror, Action<Dictionary<string, object>> progress = null, string runtimeRoot = null, bool validateOnly = false, string disable = null, bool repairRequired = false)
     {
         lock(jobLock) if(cancelled) return false;
+        node=NodeOverride ?? node;
         var info = new ProcessStartInfo(node);
         // A trailing backslash before a closing quote escapes that quote in the
         // Windows command line, so trim it from the root directory.
@@ -122,6 +124,7 @@ internal static class DefaultPlugins
         if (validateOnly) arguments += " --validate-only";
         if (!String.IsNullOrEmpty(disable)) arguments += " --disable-plugins \"" + disable + "\"";
         if (!String.IsNullOrEmpty(runtimeRoot)) arguments += " --runtime-root \"" + runtimeRoot.TrimEnd('\\') + "\"";
+        RuntimeEnvironment.PortableEnvironment(info);
         info.Arguments = arguments;
         info.WorkingDirectory = root;
         info.UseShellExecute = false;
@@ -130,7 +133,7 @@ internal static class DefaultPlugins
         info.RedirectStandardError = true;
         info.StandardOutputEncoding = Encoding.UTF8;
         info.StandardErrorEncoding = Encoding.UTF8;
-        string path = Path.Combine(root, "node") + ";" +
+        string path = Path.GetDirectoryName(node) + ";" + Path.Combine(root, "node") + ";" +
                       Path.Combine(root, "desktop", "plugin-tools", "node_modules", ".bin") + ";" +
                       Path.Combine(root, "git", "cmd") + ";" +
                       Environment.GetEnvironmentVariable("PATH");

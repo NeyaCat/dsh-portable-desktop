@@ -27,9 +27,9 @@ if (process.send && process.env.DSH_SWITCH_CACHE) {
   });
 }
 
-function spawnInstaller(args, options) {
-  if (!process.env.DSH_SWITCH_CACHE) return spawn(process.execPath, args, options);
-  const child = spawn(process.execPath, ['--require', __filename, ...args],
+function spawnInstaller(args, options, executable = process.execPath) {
+  if (!process.env.DSH_SWITCH_CACHE) return spawn(executable, args, options);
+  const child = spawn(executable, ['--require', __filename, ...args],
     { ...options, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   child.on('message', emit);
   return child;

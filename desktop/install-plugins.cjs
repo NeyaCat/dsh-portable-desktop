@@ -23,7 +23,7 @@ const defaults = path.join(root, 'defaults', 'profile');
 const profile = path.join(home, 'profiles', 'web');
 const statusFile = path.join(home, 'recommended-plugins.json');
 const manifestFile = path.join(root, 'defaults', 'plugins.json');
-const node = path.join(root, 'node', 'node.exe');
+const node = process.execPath;
 const pnpm = path.join(root, 'desktop', 'plugin-tools', 'node_modules', 'pnpm', 'bin', 'pnpm.cjs');
 const dryRun = flag('--dry-run');
 const mirrorRequested = flag('--mirror');
@@ -238,7 +238,7 @@ async function runInstall(selection, plugin) {
   progress(plugin, 'resolve', null, '正在解析依赖：' + plugin.name);
   if (dryRun) { progress(plugin, 'dry-run', null, '预演：未执行下载或安装'); return; }
   const args = [pnpm, 'install', '--prod', '--no-frozen-lockfile',
-    '--config.confirmModulesPurge=false', '--reporter=ndjson'];
+    '--prefer-offline','--store-dir',path.join(root,'artifacts/pnpm-store'),'--config.confirmModulesPurge=false', '--reporter=ndjson'];
   await new Promise((resolve, reject) => {
     const child = spawn(node, args, { cwd: profile, stdio: ['ignore', 'pipe', 'pipe'], env: environment, windowsHide: true });
     let last = 0, lastStage = ''; const downloads = new Map();

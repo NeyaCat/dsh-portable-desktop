@@ -30,7 +30,7 @@ internal sealed class VersionWindow : Form
     private readonly Timer timer = new Timer { Interval = 1200 };
     private readonly Dictionary<string, bool> versions = new Dictionary<string, bool>();
     private Dictionary<string, string> skin;
-    private bool busy, ready, verifySkin, refreshing;
+    private bool busy, ready, verifySkin, refreshing, onlineCatalog;
     private string lastTheme = "", lastRunning = "", lastPointer = "";
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
@@ -235,15 +235,15 @@ internal sealed class VersionWindow : Form
                 else if (command == "ready") {
                     ready = true; SyncTheme(); timer.Start();
                     if (verifySkin) { await VerifySkin(); return; }
-                    await LoadVersions();
+                    await LoadVersions(false, true);
                 }
-                else if (command == "refresh" && !busy) await LoadVersions();
+                else if (command == "refresh" && !busy) await LoadVersions(true);
                 else if (command.StartsWith("install:") && !busy) {
                     string version = command.Substring(8);
                     // Never execute a page-supplied argument unless it was returned by the catalogue.
                     if (versions.ContainsKey(version) && versions[version]) await Install(version);
                 }
-                else if (!busy && (command.StartsWith("prepare:") || command.StartsWith("restore:") || command=="cancel" || command=="recover" || command=="environments" || command.StartsWith("pin:") || command=="cleanup-preview" || command.StartsWith("cleanup:") || command.StartsWith("open-environment:"))) {
+                else if (!busy && (command.StartsWith("remove-preview:") || command.StartsWith("remove-version:") || command.StartsWith("prepare:") || command.StartsWith("restore:") || command=="cancel" || command=="recover" || command=="environments" || command.StartsWith("pin:") || command=="cleanup-preview" || command.StartsWith("cleanup:") || command.StartsWith("open-environment:"))) {
                     await EnvironmentCommand(command);
                 }
             };
@@ -256,20 +256,21 @@ internal sealed class VersionWindow : Form
         try { var selected = await Updates.Run("resolve"); Post(new { type = "selection", selected = selected, running = Updates.RunningVersion() }); }
         catch (Exception error) { Status("读取版本状态失败：" + error.Message); }
     }
-    private async Task LoadVersions()
+    private async Task LoadVersions(bool online = false, bool loadStartupPlan = false)
     {
-        busy = true; Status("正在查询官方版本源…");
+        busy = true; Status(online ? "正在查询官方版本源…" : "正在读取本地部署…");
         try {
             await LoadEnvironments();
-            var data = await Updates.Run("catalog");
+            var data = await Updates.Run(online ? "catalog" : "local-catalog");
+            onlineCatalog = online;
             versions.Clear();
             foreach (Dictionary<string, object> row in (IEnumerable)data["versions"])
                 versions[Updates.Value(row, "version")] = (bool)row["compatible"];
             Post(new { type = "catalog", data = data, running = Updates.RunningVersion() });
-            busy = false; Status("先分析兼容性，确认变更后后台准备；重启时保存恢复点并切换。");
+            busy = false; Status(online ? "发行版本已刷新。" : "优先显示本地版本。点击刷新可查询线上发行版。");
             string[] args=Environment.GetCommandLineArgs();
             int index=Array.IndexOf(args,"--plan");
-            if(index>=0 && index+1<args.Length && ValidId(args[index+1])) {
+            if(loadStartupPlan && index>=0 && index+1<args.Length && ValidId(args[index+1])) {
                 var plan=new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength=8*1024*1024 }.DeserializeObject(Updates.ReadFile("transactions/"+args[index+1]+"/plan.json"));
                 Post(new {type="plan",plan=plan});
             }
@@ -285,6 +286,12 @@ internal sealed class VersionWindow : Form
             string[] pieces=command.Split(':'); string worker=pieces[0];
             if(worker=="environments") { await LoadEnvironments(); busy=false;Status("环境列表已刷新");return; }
             if(worker=="prepare" && pieces.Length>=2 && pieces.Length<=3 && ValidId(pieces[1]) && (pieces.Length==2||pieces[2]=="fresh")) worker+=" "+pieces[1]+(pieces.Length==3?" fresh":"");
+            else if((worker=="remove-preview" || worker=="remove-version") && pieces.Length>=2 && versions.ContainsKey(pieces[1]) && System.Text.RegularExpressions.Regex.IsMatch(pieces[1],@"^[0-9A-Za-z.+-]+$")) {
+                if(Updates.RunningVersion()==pieces[1])throw new Exception("当前运行的版本不能删除");
+                if(worker=="remove-preview" && pieces.Length==2) worker+=" "+pieces[1];
+                else if(worker=="remove-version" && pieces.Length==3 && System.Text.RegularExpressions.Regex.IsMatch(pieces[2],@"^[a-f0-9]{64}$")) worker+=" "+pieces[1]+" "+pieces[2];
+                else throw new Exception("删除请求无效");
+            }
             else if(worker=="cleanup" && pieces.Length==2 && ValidId(pieces[1])) worker+=" "+pieces[1];
             else if(worker=="open-environment" && pieces.Length==2 && ValidId(pieces[1])) worker+=" "+pieces[1];
             else if(worker=="restore" && pieces.Length==3 && ValidId(pieces[1]) && (pieces[2]=="strict"||pieces[2]=="compatible")) worker+=" "+pieces[1]+" "+pieces[2];
@@ -292,7 +299,9 @@ internal sealed class VersionWindow : Form
             else if(worker!="cancel" && worker!="recover" && worker!="cleanup-preview") throw new Exception("无效环境操作");
             if((worker=="recover" || pieces[0]=="open-environment") && Updates.RunningVersion()!="") throw new Exception("请先关闭 DSH 窗口，再切换保留环境；当前数据会保留。");
             var result=await Updates.Run(worker,Status);
-            if(pieces[0]=="restore") Post(new {type="plan",plan=result});
+            if(pieces[0]=="remove-preview") {busy=false;Status("已核对删除范围");Post(new {type="remove-preview",data=result});return;}
+            if(pieces[0]=="remove-version") {Post(new {type="plan-done"});await LoadVersions(onlineCatalog);busy=false;Status("已删除下载版本 "+pieces[1]+"，共享依赖已核对。");return;}
+            if(result.ContainsKey("changes")) Post(new {type="plan",plan=result});
             else if(pieces[0]=="cleanup-preview") Post(new {type="cleanup-preview",data=result});
             else Post(new {type="plan-done"});
             await LoadEnvironments();await SyncSelection();
@@ -335,9 +344,9 @@ internal sealed class VersionWindow : Form
             string expectedAccent = cached.ContainsKey("accent") ? cached["accent"] : "";
             // Seed rows so the screenshot shows the real card/toolbar styling.
             var rows = new List<object>();
-            foreach (string version in new[] { "0.2.1-rc.2", "0.2.1-rc.1", "0.2.0" })
+            foreach (string version in new[] { "0.2.1-rc.2", "0.2.1-alpha.1", "0.2.0" })
                 rows.Add(new { version = version, published = "2026-10-21T00:00:00Z",
-                    channel = version.EndsWith("rc.2") ? "预发布 · 推荐" : "预发布", compatible = true });
+                    channel = version.Contains("-rc.") ? "RC" : version.Contains("-alpha.") ? "Alpha" : "正式版", isLatest = version.EndsWith("rc.2"), compatible = true });
             Post(new { type = "catalog", data = new { versions = rows, selected = new { version = "0.2.1-rc.2" } }, running = "0.2.1-rc.2" });
             await Task.Delay(600);
             string report = await web.CoreWebView2.ExecuteScriptAsync(@"JSON.stringify({

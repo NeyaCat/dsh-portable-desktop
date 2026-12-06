@@ -139,6 +139,7 @@ internal sealed class DesktopWindow : Form
     private Icon trayIcon;
     private bool trayMinimized;
     private bool forceExit;
+    private string runtimeNode = RuntimeEnvironment.NodeExe;
     private string runtimeRoot = Program.Root;
     private string environmentHome = Path.Combine(Program.Root,"data"), environmentId = "";
     // Carries the network mode chosen in the dsh-network-config settings page to
@@ -1093,6 +1094,9 @@ internal sealed class DesktopWindow : Form
             }
             var runtime = await Updates.Run("boot", message => { try { BeginInvoke((Action)(() => status.Text=message)); } catch(InvalidOperationException) {} });
             runtimeRoot = Updates.Value(runtime, "root");
+            runtimeNode = Updates.Value(runtime,"nodeExe");
+            if(String.IsNullOrEmpty(runtimeNode)) runtimeNode=RuntimeEnvironment.NodeExe;
+            DefaultPlugins.NodeOverride=runtimeNode;
             runtimeVersion = Updates.Value(runtime, "version");
             environmentId=Updates.Value(runtime,"environmentId");
             environmentHome=Updates.Value(runtime,"home");
@@ -1376,8 +1380,10 @@ internal sealed class DesktopWindow : Form
         limits.BasicLimitInformation.LimitFlags = 0x2000; // KILL_ON_JOB_CLOSE
         if (!Native.SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(limits)))
             throw new System.ComponentModel.Win32Exception();
-        var info = new ProcessStartInfo(Path.Combine(Program.Root, "node", "node.exe"));
-        info.Arguments = "--use-env-proxy \"" + Path.Combine(runtimeRoot, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js") +
+        var info = new ProcessStartInfo(runtimeNode);
+        RuntimeEnvironment.PortableEnvironment(info);
+        info.EnvironmentVariables["NODE_USE_ENV_PROXY"] = "1";
+        info.Arguments = "\"" + Path.Combine(runtimeRoot, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js") +
             "\" web --host 127.0.0.1 --port 0 --no-open";
         info.WorkingDirectory = Program.Root;
         info.UseShellExecute = false;
@@ -1387,7 +1393,8 @@ internal sealed class DesktopWindow : Form
         info.StandardOutputEncoding = Encoding.UTF8;
         info.StandardErrorEncoding = Encoding.UTF8;
         info.EnvironmentVariables["DSH_HOME"] = data;
-        info.EnvironmentVariables["PATH"] = Path.Combine(Program.Root, "node") + ";" + Path.Combine(Program.Root,"desktop","plugin-tools","node_modules",".bin") + ";" + Path.Combine(Program.Root,"git","cmd") + ";" + Environment.GetEnvironmentVariable("PATH");
+        info.EnvironmentVariables["NODE_PATH"] = Path.Combine(runtimeRoot,"node_modules");
+        info.EnvironmentVariables["PATH"] = Path.GetDirectoryName(runtimeNode) + ";" + Path.Combine(Program.Root, "node") + ";" + Path.Combine(Program.Root,"desktop","plugin-tools","node_modules",".bin") + ";" + Path.Combine(Program.Root,"git","cmd") + ";" + Environment.GetEnvironmentVariable("PATH");
         info.EnvironmentVariables["npm_config_cache"] = Path.Combine(data, "npm-cache");
         info.EnvironmentVariables["NO_COLOR"] = "1";
         // pnpm ignores HTTP_PROXY and the Windows system proxy, and the settings

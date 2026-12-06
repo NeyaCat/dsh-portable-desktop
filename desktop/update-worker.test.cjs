@@ -12,6 +12,7 @@ async function testTemp(prefix) {
 test('registry filtering, prerelease semantic ordering, recommended and engine checks', () => {
   const metadata = { 'dist-tags': { latest: '1.0.0-rc.10' }, versions: {
     '1.0.0-rc.2': { dist: { tarball: 'a' } },
+    '1.0.0-alpha.3': { dist: { tarball: 'a' } },
     '1.0.0-rc.10': { dist: { tarball: 'a' } },
     '1.0.0': { deprecated: 'unsupported', dist: { tarball: 'a' } },
     '9.0.0': { engines: { node: '>=999' }, dist: { tarball: 'a' } },
@@ -19,7 +20,9 @@ test('registry filtering, prerelease semantic ordering, recommended and engine c
     '../../bad': { dist: { tarball: 'a' } }
   }};
   const result = catalogue(metadata);
-  assert.deepEqual(result.versions.map(v => v.version), ['9.0.0', '1.0.0-rc.10', '1.0.0-rc.2']);
+  assert.deepEqual(result.versions.map(v => v.version), ['9.0.0', '1.0.0-rc.10', '1.0.0-rc.2', '1.0.0-alpha.3']);
+  assert.deepEqual(result.versions.map(v => v.channel), ['正式版', 'RC', 'RC', 'Alpha']);
+  assert.deepEqual(result.versions.filter(v => v.isLatest).map(v => v.version), ['1.0.0-rc.10']);
   assert.equal(result.versions[0].compatible, false);
   assert.equal(result.recommended, '1.0.0-rc.10');
   metadata.versions['1.0.0-rc.10'].deprecated = 'end of life';
@@ -130,4 +133,24 @@ test('shell update compares desktop versions and requires a digest for the exact
   assert.equal(shellRelease('1.9.0',{...release,assets:[]}).url,'');
   assert.equal(shellRelease('1.9.0',{...release,assets:[{...asset,digest:null}]}).url,'');
   assert.equal(shellRelease('1.9.0',{...release,assets:[{...asset,browser_download_url:'https://example.org/other.zip'}]}).url,'');
+});
+
+test('local inventory adopts legacy npm deployments and excludes partial stage directories',async()=>{
+ const root=await testTemp('local-index-');
+ for(const [name,version] of [['old-uuid','1.0.0'],['.staging-other','2.0.0']]) {
+  const dir=path.join(root,'versions',name);
+  await atomicJson(path.join(dir,'ready.json'),{version});
+  await atomicJson(path.join(dir,'node_modules/@deepseek-ai/dsh/package.json'),{version});
+  const lib=path.join(dir,'node_modules/@deepseek-ai/dsh/lib');
+  await fs.mkdir(lib);await fs.writeFile(path.join(lib,'bin.js'),'');
+ }
+ assert.deepEqual([...require('./update-worker.cjs').localRuntimes(root)],[['1.0.0','old-uuid']]);
+});
+test('Node pool reuses bundled and previously installed compatible Node offline',async()=>{
+ const root=await testTemp('node-pool-'),{selectNode}=require('./node-pool.cjs');
+ assert.equal((await selectNode(root,'*')).nodeVersion,process.version);
+ const version='v'+(Number(process.versions.node.split('.')[0])+1)+'.1.0';
+ const dir=path.join(root,'runtimes/node',version);
+ await fs.mkdir(dir,{recursive:true});await fs.writeFile(path.join(dir,'node.exe'),'fixture');
+ assert.equal((await selectNode(root,version)).nodeDirectory,path.relative(root,dir));
 });

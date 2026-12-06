@@ -20,7 +20,7 @@ test('cleanup refuses a cache junction to another folder and skips cleanup when 
  const result=await C.clean(root,()=>true);assert.equal(result.bytes,0);assert.ok(await fs.stat(path.join(root,'data/session.json')));
 });
 
-test('cleanup protects pending plugin artifacts and reclaims only finished v2 transaction code',async()=>{
+test('cleanup preserves all local plugin versions and reclaims only finished v2 transaction code',async()=>{
  const root=await setup(),keep='a'.repeat(64),drop='b'.repeat(64),id='11111111-1111-4111-8111-111111111111',done='22222222-2222-4222-8222-222222222222';
  async function write(file,data){await fs.mkdir(path.dirname(path.join(root,file)),{recursive:true});await fs.writeFile(path.join(root,file),JSON.stringify(data));}
  for(const key of [keep,drop])await write('artifacts/plugins/'+key+'/ready.json',{version:'1.0.0'});
@@ -29,7 +29,7 @@ test('cleanup protects pending plugin artifacts and reclaims only finished v2 tr
  await write('transactions/'+done+'/plan.json',{schemaVersion:2});await write('transactions/'+done+'/journal.json',{phase:'healthy'});await write('transactions/'+done+'/stage/profiles/web/node_modules/drop',{cache:true});
  await C.clean(root);
  assert.ok(await fs.stat(path.join(root,'artifacts/plugins',keep,'ready.json')));
- await assert.rejects(fs.stat(path.join(root,'artifacts/plugins',drop)),/ENOENT/);
+ assert.ok(await fs.stat(path.join(root,'artifacts/plugins',drop,'ready.json')));
  assert.ok(await fs.stat(path.join(root,'transactions',id,'previous-code/node_modules/keep')));
  await assert.rejects(fs.stat(path.join(root,'transactions',done,'stage')),/ENOENT/);
 });

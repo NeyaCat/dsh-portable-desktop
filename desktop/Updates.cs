@@ -74,6 +74,7 @@ internal static class Updates
             info.RedirectStandardError = true;
             info.StandardOutputEncoding = Encoding.UTF8;
             info.StandardErrorEncoding = Encoding.UTF8;
+            RuntimeEnvironment.PortableEnvironment(info);
             string home=Path.Combine(Root,"data");
             try {
                 var state=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(ReadFile("environments/state.json"));

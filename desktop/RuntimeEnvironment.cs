@@ -80,6 +80,27 @@ internal static class RuntimeEnvironment
         }
     }
 
+    internal static void PortableEnvironment(ProcessStartInfo info)
+    {
+        string home = Path.Combine(DataRoot, "os-home");
+        foreach (var pair in new[] {
+            new[] {"HOME", home}, new[] {"USERPROFILE", home},
+            new[] {"APPDATA", Path.Combine(home,"AppData","Roaming")}, new[] {"LOCALAPPDATA", Path.Combine(home,"AppData","Local")},
+            new[] {"TMP", Path.Combine(DataRoot,".tmp")}, new[] {"TEMP", Path.Combine(DataRoot,".tmp")}, new[] {"TMPDIR", Path.Combine(DataRoot,".tmp")},
+            new[] {"XDG_CACHE_HOME", Path.Combine(home,"cache")}, new[] {"XDG_CONFIG_HOME", Path.Combine(home,"config")},
+            new[] {"XDG_DATA_HOME", Path.Combine(home,"share")}, new[] {"PNPM_HOME", Path.Combine(home,"pnpm")},
+            new[] {"npm_config_prefix", Path.Combine(home,"npm-global")}, new[] {"COREPACK_HOME", Path.Combine(home,"corepack")},
+            new[] {"UV_CACHE_DIR", Path.Combine(home,"uv-cache")}, new[] {"PYTHONPYCACHEPREFIX", Path.Combine(home,"pycache")},
+            new[] {"PIP_CACHE_DIR", Path.Combine(home,"pip-cache")}, new[] {"PYTHONUSERBASE", Path.Combine(home,"python")}
+        }) {
+            Directory.CreateDirectory(pair[1]);
+            info.EnvironmentVariables[pair[0]] = pair[1];
+        }
+        string drive = Path.GetPathRoot(home).TrimEnd(Path.DirectorySeparatorChar);
+        info.EnvironmentVariables["HOMEDRIVE"] = drive;
+        info.EnvironmentVariables["HOMEPATH"] = home.Substring(drive.Length);
+    }
+
     internal static string DataRoot { get { return Path.Combine(Root, "data"); } }
     internal static string NodeExe { get { return Path.Combine(Root, "node", "node.exe"); } }
     internal static string NpmCli { get { return Path.Combine(Root, "node", "node_modules", "npm", "bin", "npm-cli.js"); } }
@@ -619,6 +640,7 @@ internal static class RuntimeEnvironment
         info.RedirectStandardError = true;
         info.StandardOutputEncoding = Encoding.UTF8;
         info.StandardErrorEncoding = Encoding.UTF8;
+        PortableEnvironment(info);
         info.EnvironmentVariables["PATH"] = Path.Combine(Root, "node") + ";" +
             Path.Combine(Root, "git", "cmd") + ";" +
             Path.Combine(Root, "desktop", "plugin-tools", "node_modules", ".bin") + ";" +
@@ -658,6 +680,7 @@ internal static class RuntimeEnvironment
         info.RedirectStandardError = true;
         info.StandardOutputEncoding = Encoding.UTF8;
         info.StandardErrorEncoding = Encoding.UTF8;
+        PortableEnvironment(info);
         info.EnvironmentVariables["PATH"] = Path.Combine(Root, "node") + ";" +
             Path.Combine(Root, "git", "cmd") + ";" +
             Path.Combine(Root, "desktop", "plugin-tools", "node_modules", ".bin") + ";" +

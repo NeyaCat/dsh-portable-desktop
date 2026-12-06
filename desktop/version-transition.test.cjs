@@ -77,3 +77,109 @@ test('partially exchanged plugin code is blocked at boot and explicitly recovera
  const recovered=await T.recover(root);assert.equal(recovered.version,'1.0.0');
  assert.ok(S.exists(path.join(profile,'node_modules/sample/package.json')));assert.equal(S.readState(root).pending,null);
 }));
+
+test('stale prepared plan boots the prior runtime and clears pending',()=>offline(async()=>{
+ const root=await setup(),p=await T.analyze(root,{version:'2.0.0',directory:'v2'});
+ await T.prepare(root,p.id);
+ await fs.appendFile(path.join(root,'data/profiles/web/node_modules/sample/index.js'),'// user changed the plugin');
+ const result=await T.activate(root);
+ assert.equal(result.version,'1.0.0');assert.match(result.warning,/撤销切换/);
+ assert.equal(S.readState(root).pending,null);
+}));
+test('probe isolates changes, suspends the failed plugin and verifies the remaining set',()=>offline(async()=>{
+ const root=await setup(),target={version:'2.0.0',directory:'v2'},calls=[];
+ await S.write(path.join(root,'defaults/plugins.json'),{plugins:[]});
+ const probe=async(dir,home,node,names)=>{
+  assert.notEqual(home,path.join(root,'data'));calls.push(names);
+  return names.includes('sample')?{sample:'broken'}:{};
+ };
+ const plan=await T.analyze(root,target,{probe});
+ assert.deepEqual(calls,[['sample'],[]]);assert.equal(plan.changes[0].action,'suspend');
+ assert.equal(plan.verified,true);assert.equal(S.readState(root).pending,null);
+ assert.deepEqual(S.json(path.join(root,'data/profiles/web/package.json')).dsh.profile.bundles,['sample']);
+}));
+test('return to an identical verified deployment reuses its index and can roll back',()=>offline(async()=>{
+ const root=await setup(),v2={version:'2.0.0',directory:'v2'};
+ const first=await T.analyze(root,v2);await T.prepare(root,first.id);
+ const two=await T.activate(root);await T.healthy(root,two.environmentId);
+ const back=await T.analyze(root,{version:'1.0.0',directory:'bundled'});
+ await T.prepare(root,back.id);const one=await T.activate(root);await T.healthy(root,one.environmentId);
+ await S.write(path.join(root,'defaults/plugins.json'),{plugins:[]});
+ const plan=await T.analyze(root,v2,{probe:async(dir,home,node,names)=>{assert.deepEqual(names,['sample']);return {};}});
+ assert.equal(plan.deployment,two.environmentId);
+ await T.prepare(root,plan.id);assert.equal((await T.activate(root)).environmentId,two.environmentId);
+ assert.equal(S.readState(root).trial.pointerOnly,true);
+ assert.equal((await T.activate(root)).environmentId,one.environmentId);
+}));
+
+test('wildcard peers reach the smoke test on a prerelease host; older candidates are never automatic',async()=>{
+ const root=await setup(),target={root,version:'2.0.0-alpha.4'};
+ await S.write(path.join(root,'node_modules/@deepseek-ai/schemastery/package.json'),{version:'3.20.0-alpha.3'});
+ assert.ok(P.compatibility({peers:{'@deepseek-ai/schemastery':'*'}},target).ok);
+ const plugin={name:'sample',version:'1.11.1',enabled:true,hasPluginSurface:true,source:'npm',peers:{'@deepseek-ai/dsh':'1.x'}};
+ const versions={};
+ for(const version of ['0.0.0-stage','1.0.0']){
+  versions[version]={dist:{integrity:'test',tarball:'test'}};
+  const key=S.digest('sample@'+version),folder=path.join(root,'artifacts/plugins',key);
+  await S.write(path.join(folder,'ready.json'),{name:'sample',version});
+  await S.write(path.join(folder,'node_modules/sample/package.json'),{name:'sample',version});
+ }
+ await S.write(path.join(root,'artifacts/metadata',S.digest('sample')+'.json'),{data:{versions}});
+ const [change]=await P.planPlugins(root,{plugins:[plugin]},target);
+ assert.equal(change.action,'suspend');assert.equal(change.targetVersion,undefined);
+});
+test('current plugin versions start despite incompatible declarations and only observed failures are suspended',async()=>{
+ const root=await setup(),target={version:'2.0.0',directory:'v2'},profile=path.join(root,'data/profiles/web');
+ const manifest=S.json(path.join(profile,'package.json'));
+ manifest.dependencies.broken='1.0.0';manifest.dsh.profile.bundles.push('broken');
+ await S.write(path.join(profile,'package.json'),manifest);
+ await S.write(path.join(profile,'node_modules/broken/package.json'),{name:'broken',version:'1.0.0',dsh:{},engines:{dsh:'1.x'}});
+ await S.write(path.join(root,'artifacts/metadata',S.digest('broken')+'.json'),{data:{versions:{'2.0.0':{dist:{integrity:'test',tarball:'test'}}}}});
+ await S.write(path.join(root,'defaults/plugins.json'),{plugins:[]});
+ const calls=[];
+ const probe=async(dir,home,node,names)=>{calls.push(names);return names.includes('broken')?{broken:'loader fixture error'}:{};};
+ const plan=await T.analyze(root,target,{probe});
+ assert.equal(plan.changes.find(p=>p.name==='broken').action,'suspend');
+ assert.deepEqual(calls,[['broken','sample'],['sample']]);
+ assert.equal(plan.changes.find(p=>p.name==='broken').reason,'loader fixture error');
+ assert.equal(plan.changes.find(p=>p.name==='broken').targetVersion,undefined);
+ assert.equal(plan.changes.find(p=>p.name==='sample').observedState,'live');
+ assert.equal(S.readState(root).pending,null);
+ await T.prepare(root,plan.id);assert.equal(S.readState(root).pending,plan.id);
+});
+test('a process exit is attributed only after successful control boot',async()=>{
+ const root=await setup(),target={version:'2.0.0',directory:'v2'};
+ await S.write(path.join(root,'defaults/plugins.json'),{plugins:[]});
+ const exit=()=>{throw Object.assign(Error('exit 23'),{startupFailure:true});};
+ const plan=await T.analyze(root,target,{probe:async(dir,home,node,names)=>names.length?exit():{}});
+ assert.equal(plan.changes[0].observedState,'failed');
+ assert.equal(plan.changes[0].reason,'exit 23');
+ const host=await T.analyze(root,target,{probe:exit});
+ assert.match(host.blocked,/关闭第三方插件后目标版本仍无法启动/);
+ assert.equal(host.changes[0].observedState,undefined);
+ assert.equal(S.readState(root).pending,null);
+});
+test('legacy profile store is adopted into a portable shared store',async()=>{
+ const root=await setup(),home=path.join(root,'data'),profile=path.join(home,'profiles/web');
+ const old=path.join(profile,'.pnpm-store/v10/files/test');
+ await fs.mkdir(path.dirname(old),{recursive:true});await fs.writeFile(old,'cached dependency');
+ await P.relocateInstaller(home,root);
+ assert.equal(await fs.readFile(path.join(root,'artifacts/pnpm-store/v10/files/test'),'utf8'),'cached dependency');
+ const yaml=require(path.join(S.ROOT,'node_modules/yaml'));
+ const config=yaml.parse(await fs.readFile(path.join(profile,'pnpm-workspace.yaml'),'utf8'));
+ assert.equal(path.resolve(profile,config.storeDir),path.join(root,'artifacts/pnpm-store'));
+});
+test('legacy installed plugin can be selected offline for a deployment downgrade',()=>offline(async()=>{
+ const root=await setup(),home=path.join(root,'data'),profile=path.join(home,'profiles/web');
+ const lock={importers:{'.':{dependencies:{sample:{specifier:'1.0.0',version:'1.0.0'}}}},packages:{},snapshots:{}};
+ await S.write(path.join(profile,'pnpm-lock.yaml'),lock);
+ const current=await P.inventory(home);
+ await P.cacheInstalled(root,profile,current.plugins[0]);
+ await S.write(path.join(profile,'node_modules/sample/package.json'),{name:'sample',version:'2.0.0',dsh:{bundle:{}}});
+ const inv=await P.inventory(home);
+ const changes=await P.planPlugins(root,inv,{root,version:'1.0.0'},{versions:[{name:'sample',version:'1.0.0'}]});
+ assert.equal(changes[0].action,'replace');assert.equal(changes[0].targetVersion,'1.0.0');
+ changes[0].artifact=await P.artifact(root,'sample','1.0.0',()=>{});
+ await P.applyPlugins(root,home,changes);
+ assert.equal(S.json(path.join(profile,'node_modules/sample/package.json')).version,'1.0.0');
+}));

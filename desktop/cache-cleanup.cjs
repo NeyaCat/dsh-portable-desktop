@@ -35,18 +35,7 @@ async function candidates(root) {
   }
   items.push(path.join(root, 'versions', '.npm-cache'));
   const read = file => {try{return JSON.parse(sync.readFileSync(file,'utf8').replace(/^\uFEFF/,''));}catch{return null;}};
-  const state = read(path.join(root,'environments/state.json')), protectedKeys=new Set();
-  for(const id of [state?.pending,state?.trial?.transaction]) if(id && /^[a-f0-9-]{36}$/i.test(id)) {
-    const plan=read(path.join(root,'transactions',id,'plan.json'));
-    for(const item of plan?.changes||[])if(item.artifact?.key)protectedKeys.add(item.artifact.key);
-  }
-  const artifacts=path.join(root,'artifacts/plugins');
-  if(await safe(root,artifacts)) for(const entry of await fs.readdir(artifacts,{withFileTypes:true})) {
-    if(entry.isDirectory() && /^[a-f0-9]{64}$/.test(entry.name) && !protectedKeys.has(entry.name)) {
-      const folder=path.join(artifacts,entry.name);
-      if(await safe(root,folder) && read(path.join(folder,'ready.json')))items.push(folder);
-    }
-  }
+  // Downloaded plugin versions remain available for offline switches until explicit cleanup.
   const transactions=path.join(root,'transactions');
   if(await safe(root,transactions))for(const entry of await fs.readdir(transactions,{withFileTypes:true})) {
     if(!entry.isDirectory()||!/^[a-f0-9-]{36}$/i.test(entry.name))continue;

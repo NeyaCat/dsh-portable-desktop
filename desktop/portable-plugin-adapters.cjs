@@ -6,6 +6,13 @@ const path = require('node:path');
 const { createRequire } = require('node:module');
 const semver = require(path.join(__dirname, '../node/node_modules/npm/node_modules/semver'));
 
+// pnpm may hard-link package files into its shared store. Replace the directory
+// entry so a version-specific adapter cannot modify any other installation.
+function writePackageFile(file, contents) {
+  const temp=file+'.'+require('node:crypto').randomUUID()+'.tmp';
+  try { fs.writeFileSync(temp,contents,{flag:'wx'});fs.renameSync(temp,file); }
+  finally { fs.rmSync(temp,{force:true}); }
+}
 function replace(source, from, to) {
   if (!source.includes(from)) throw Error('Portable adapter: unexpected plugin source');
   return source.replace(from, to);
@@ -32,7 +39,7 @@ function adaptPlugin(folder, target) {
     if(pkg.name==='dsh-at-file' && host.includes('SettingsRuntime.settingsNamespace?.') && client.includes('codec.create = () => codec.schema'))return false;
     if(pkg.name==='dsh-http-proxy' && host.includes('settings/document-updated') && client.includes('ctx.configForms.get(NS)')) {
       const fixed=client.replaceAll('"settings.plugin.item"','"plugins.bundle.config"');
-      if(fixed!==client)fs.writeFileSync(path.join(folder,'lib/client.js'),fixed);
+      if(fixed!==client)writePackageFile(path.join(folder,'lib/client.js'),fixed);
       return fixed!==client;
     }
   }
@@ -84,10 +91,10 @@ function adaptPlugin(folder, target) {
     const backup=path.join(folder,'.portable-original',name);
     fs.mkdirSync(path.dirname(backup),{recursive:true});
     if(!fs.existsSync(backup))fs.writeFileSync(backup,originals.get(name));
-    fs.writeFileSync(path.join(folder,name),source);
+    writePackageFile(path.join(folder,name),source);
   }
   pkg.portableAdapter=marker; pkg.portableAdapterRuntime=relativeRuntime;
-  fs.writeFileSync(manifest,JSON.stringify(pkg,null,2)+'\n');
+  writePackageFile(manifest,JSON.stringify(pkg,null,2)+'\n');
   return true;
 }
-module.exports={adaptPlugin};
+module.exports={adaptPlugin,writePackageFile};

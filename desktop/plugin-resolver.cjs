@@ -37,9 +37,10 @@ async function inventory(home, previous = []) {
     const was = previous.find(p => p.name === name);
     const composed = (manifest.dsh?.profile?.bundles || []).includes(name);
     const userDisabled = Array.isArray(rows) && rows.some(row => row?.disabled === true && ids.includes(row.id));
-    const suspended = !!was?.suspended && !composed && !userDisabled;
+    const managedDisable=was?.action==='suspend' || was?.managedDisable===true;
+    const suspended = !!was?.suspended && !composed && (!userDisabled || managedDisable);
     plugins.push({name, spec, version:pkg.version, hash:content.hash, bytes:content.bytes, ids,
-      enabled: suspended ? was.enabled : composed && !userDisabled, composed, userDisabled, suspended,
+      enabled: suspended ? was.enabled : composed && !userDisabled, composed, userDisabled, suspended, managedDisable:suspended && managedDisable,
       peers:pkg.peerDependencies || {}, engines:pkg.engines || {}, dependencies:pkg.dependencies || {},
       hasPluginSurface:!!pkg.dsh, source:/^(github:|git\+|https?:.*\.git|[^@\s]+\/[^@\s]+#)/.test(spec) ? 'git' : 'npm'});
   }
@@ -49,7 +50,7 @@ async function inventory(home, previous = []) {
   return { plugins, fingerprint, profile, manifest };
 }
 function compatibility(pkg, target) {
-  if (pkg.engines?.node && !semver.satisfies(process.version, pkg.engines.node)) return {ok:false, reason:'Node 要求不满足'};
+  if (pkg.engines?.node && !semver.satisfies(target.nodeVersion || process.version, pkg.engines.node)) return {ok:false, reason:'Node 要求不满足'};
   const hostVersion=target.version || S.json(path.join(target.root,'node_modules/@deepseek-ai/dsh/package.json')).version;
   if(Object.hasOwn(pkg.engines||{},'dsh')) {
     const range=pkg.engines.dsh;
@@ -71,12 +72,13 @@ function compatibility(pkg, target) {
       return {ok:false, reason:'宿主未提供依赖 '+name};
     }
     const actual=S.json(peerPath).version;
-    if (!semver.validRange(range) || !semver.satisfies(actual,range)) return {ok:false, reason:name+' 要求 '+range+'，目标为 '+actual};
+    if (!semver.validRange(range) || !semver.satisfies(actual,range,{includePrerelease:range==='*'})) return {ok:false, reason:name+' 要求 '+range+'，目标为 '+actual};
   }
   return {ok:true, reason:'声明范围通过；业务功能未验证'};
 }
 async function metadata(root, name) {
   const file=path.join(root,'artifacts/metadata',S.digest(name)+'.json');
+  if(S.exists(file) && Date.now()-fs.statSync(file).mtimeMs<86400000) return S.json(file).data;
   try {
     let response;
     try { response=await fetch('https://registry.npmjs.org/'+encodeURIComponent(name),{signal:AbortSignal.timeout(20000)}); if(!response.ok)throw Error('HTTP '+response.status); }
@@ -93,23 +95,91 @@ function runNode(root,args,cwd) {
     const child=require('./download-progress.cjs').spawnInstaller(args,{cwd,windowsHide:true,env:{...process.env,npm_config_userconfig:process.env.npm_config_userconfig||path.join(root,'data/profiles/web/.npmrc'),PATH:path.join(root,'node')+path.delimiter+process.env.PATH},stdio:['ignore','pipe','pipe']});
     let output=''; const receive=b=>{output=(output+b).slice(-6000);};child.stdout.on('data',receive);child.stderr.on('data',receive);
     const timer=setTimeout(()=>{const kill=spawn('taskkill.exe',['/PID',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});kill.on('error',()=>child.kill());},600000);
-    child.on('error',error=>{clearTimeout(timer);reject(error);}); child.on('close',code=>{clearTimeout(timer);code===0?resolve():reject(Error('插件依赖安装失败（退出码 '+code+'），原环境未改动'));});
+    child.on('error',error=>{clearTimeout(timer);reject(error);}); child.on('close',code=>{
+      clearTimeout(timer);
+      const diagnostic=output.match(/\bERR_PNPM_[A-Z0-9_]+\b/)?.[0];
+      if(code===0)resolve();else reject(Error('插件依赖安装失败（'+(diagnostic || '退出码 '+code)+'）'));
+    });
   });
 }
-async function relocateInstaller(home) {
+async function importLegacyStore(profile,store) {
+  const old=path.join(profile,'.pnpm-store');
+  if(!S.exists(old) || (await fs.promises.lstat(old)).isSymbolicLink())return;
+  await fs.promises.mkdir(path.dirname(store),{recursive:true});
+  if(!S.exists(store)) {
+    try {await fs.promises.rename(old,store);return;}
+    catch(error){if(!['EPERM','EBUSY','EEXIST','ENOTEMPTY','EXDEV'].includes(error.code))throw error;}
+  }
+  // Merge without overwriting newer indexes. The old store can be reclaimed
+  // by cache cleanup after successful import.
+  await S.walk(old,async(relative,st,link)=>{
+    if(link)return;
+    const target=S.inside(store,relative);
+    if(st.isDirectory()){await fs.promises.mkdir(target,{recursive:true});return;}
+    if(!st.isFile() || S.exists(target))return;
+    const source=S.inside(old,relative);
+    try {await fs.promises.link(source,target);}
+    catch(error){
+      if(error.code==='EEXIST')return;
+      await fs.promises.copyFile(source,target,fs.constants.COPYFILE_EXCL);
+    }
+  },relative=>relative.split(path.sep).includes('projects'));
+}
+async function relocateInstaller(home, root) {
   const profile=path.join(home,'profiles/web');
   if(!S.exists(path.join(profile,'package.json')))return;
   const workspace=path.join(profile,'pnpm-workspace.yaml');
   const config=S.exists(workspace)?yaml.parseDocument(fs.readFileSync(workspace,'utf8')):new yaml.Document({packages:['.']});
-  config.set('storeDir','.pnpm-store');config.set('autoInstallPeers',false);config.set('nodeLinker','hoisted');
+  const store=root?path.join(root,'artifacts/pnpm-store'):path.join(profile,'.pnpm-store');
+  if(root && config.get('storeDir')!==path.relative(profile,store))await importLegacyStore(profile,store);
+  config.set('storeDir',path.relative(profile,store));config.set('autoInstallPeers',false);config.set('nodeLinker','hoisted');
   await fs.promises.writeFile(workspace,config.toString());
   const modules=path.join(profile,'node_modules/.modules.yaml');
   if(S.exists(modules)) {
     const meta=yaml.parseDocument(fs.readFileSync(modules,'utf8'));
-    meta.set('storeDir',path.join(profile,'.pnpm-store/v10'));
+    meta.set('storeDir',path.join(store,'v10'));
     meta.set('virtualStoreDir',path.join(profile,'node_modules/.pnpm'));
     await fs.promises.writeFile(modules,meta.toString());
   }
+}
+// Import an installed npm plugin before replacing it. Preserve the hoisted layout
+// so two transitive versions keep the same resolution order as the live profile.
+async function cacheInstalled(root,profile,item) {
+  if(item.source!=='npm' || !semver.valid(item.version))return;
+  const key=S.digest(item.name+'@'+item.version), parent=path.join(root,'artifacts/plugins');
+  const destination=path.join(parent,key);
+  if(S.exists(path.join(destination,'ready.json')))return;
+  const modules=path.join(profile,'node_modules');
+  const source=path.join(modules,packageName(item.name));
+  const lockFile=path.join(profile,'pnpm-lock.yaml');
+  const lock=S.exists(lockFile)?yaml.parse(await fs.promises.readFile(lockFile,'utf8')):null;
+  if(!lock?.importers?.['.']?.dependencies?.[item.name])return;
+  await fs.promises.mkdir(parent,{recursive:true});
+  const stage=await fs.promises.mkdtemp(path.join(parent,'.import-'));
+  const visited=new Set();
+  async function collect(folder) {
+    if(visited.has(folder))return;
+    visited.add(folder);
+    const dest=S.inside(stage,path.relative(profile,folder));
+    if(!S.exists(dest))await S.copyTree(folder,dest);
+    const pkg=S.json(path.join(folder,'package.json'));
+    for(const name of Object.keys({...pkg.dependencies,...pkg.optionalDependencies,...pkg.peerDependencies})) {
+      packageName(name);
+      let at=folder;
+      while(at===profile || at.startsWith(profile+path.sep)) {
+        const candidate=path.join(at,'node_modules',name);
+        if(S.exists(path.join(candidate,'package.json'))) {await collect(candidate);break;}
+        at=path.dirname(at);
+      }
+    }
+  }
+  try {
+    await collect(source);
+    await fs.promises.copyFile(lockFile,path.join(stage,'pnpm-lock.yaml'));
+    const info={name:item.name,version:item.version,...await S.treeHash(path.join(stage,'node_modules')),createdAt:new Date().toISOString()};
+    await S.write(path.join(stage,'ready.json'),info);
+    if(!S.exists(destination))await fs.promises.rename(stage,destination);
+  } finally {await fs.promises.rm(stage,{recursive:true,force:true});}
 }
 async function artifact(root,name,version,progress) {
   const key=S.digest(name+'@'+version), destination=path.join(root,'artifacts/plugins',key);
@@ -127,11 +197,11 @@ async function artifact(root,name,version,progress) {
     await fs.promises.rename(destination,path.join(session,'partial-'+S.id()));
   await S.write(path.join(folder,'package.json'),{private:true,dependencies:{[name]:version}});
   progress('正在准备插件 '+name+' '+version+'…');
-  const storeDir=session ? path.join(session,'pnpm-store') : '.pnpm-store';
+  const storeDir=path.join(root,'artifacts/pnpm-store');
   const pnpm=path.join(root,'desktop/plugin-tools/node_modules/pnpm/bin/pnpm.cjs');
   if(!S.exists(pnpm)) throw Error('缺少内置插件安装工具 pnpm');
-  try { await runNode(root,[pnpm,'install','--store-dir',storeDir,'--config.auto-install-peers=false','--node-linker=hoisted','--ignore-scripts','--registry=https://registry.npmjs.org'],folder); }
-  catch(error) { progress('直连下载失败，正在使用镜像重试 '+name+'…'); await runNode(root,[pnpm,'install','--store-dir',storeDir,'--config.auto-install-peers=false','--node-linker=hoisted','--ignore-scripts','--registry=https://registry.npmmirror.com'],folder); }
+  try { await runNode(root,[pnpm,'install','--prefer-offline','--store-dir',storeDir,'--config.auto-install-peers=false','--node-linker=hoisted','--ignore-scripts','--registry=https://registry.npmjs.org'],folder); }
+  catch(error) { progress('直连下载失败，正在使用镜像重试 '+name+'…'); await runNode(root,[pnpm,'install','--prefer-offline','--store-dir',storeDir,'--config.auto-install-peers=false','--node-linker=hoisted','--ignore-scripts','--registry=https://registry.npmmirror.com'],folder); }
   progress('正在校验插件 '+name+' '+version+'…');
   const pkg=S.json(path.join(folder,'node_modules',name,'package.json'));
   if(pkg.version!==version) throw Error('插件版本校验失败');
@@ -150,24 +220,48 @@ async function artifact(root,name,version,progress) {
 async function planPlugins(root, current, target, options={}, progress=()=>{}) {
   const changes=[];
   for(const plugin of current.plugins) {
+    if(plugin.missing && options.reportMissing) {
+      changes.push({...plugin,ids:[],action:'suspend',suspended:true,reason:'安装目录缺失，无法试启动；保留依赖声明和配置'});
+      continue;
+    }
     if(plugin.missing) throw Error('插件安装目录缺失：'+plugin.name+'。不能把文件缺失推断为用户卸载，请先修复或通过插件管理卸载。');
     if(!plugin.hasPluginSurface) {changes.push({...plugin,action:'keep',reason:'普通依赖随环境保留'});continue;}
     if(!plugin.enabled) {changes.push({...plugin,action:'disabled',reason:'保留用户禁用状态'});continue;}
     const verdict=compatibility(plugin,target);
-    if(verdict.ok && !options.checkUpdates) {changes.push({...plugin,action:'keep',suspended:false,reason:verdict.reason});continue;}
+    const desired=options.versions?.find(p=>p.name===plugin.name)?.version;
+    function eligible(version) {
+      if(!semver.valid(version) || version==='0.0.0-stage')return false;
+      if(desired)return version===desired;
+      return semver.gt(version,plugin.version) &&
+        (!semver.prerelease(version) || !!semver.prerelease(plugin.version));
+    }
+    if(verdict.ok && !options.checkUpdates && (!desired || desired===plugin.version)) {changes.push({...plugin,action:'keep',suspended:false,reason:verdict.reason});continue;}
     let replacement=null, failure=verdict.reason, checkedUpdates=false;
     const policy=options.policies?.[plugin.name];
     if(plugin.source==='npm' && !policy?.pinned) {
       try {
+        const cachedDir=path.join(root,'artifacts/plugins');
+        const locals=[];
+        if(S.exists(cachedDir)) for(const key of await fs.promises.readdir(cachedDir)) {
+          const ready=path.join(cachedDir,key,'ready.json');
+          if(!S.exists(ready))continue;
+          const info=S.json(ready);
+          if(info.name!==plugin.name || key!==S.digest(info.name+'@'+info.version) || !eligible(info.version))continue;
+          const pkg=S.json(path.join(cachedDir,key,'node_modules',plugin.name,'package.json'));
+          if(compatibility(pkg,target).ok)locals.push(pkg);
+        }
+        locals.sort((a,b)=>semver.rcompare(a.version,b.version));
+        if(locals.length && (!verdict.ok || desired)) {
+          const pkg=locals[0];
+          changes.push({...plugin,action:'replace',targetVersion:pkg.version,targetPeers:pkg.peerDependencies||{},suspended:false,reason:'复用本地兼容插件'});
+          continue;
+        }
         progress('正在检查插件 '+plugin.name+' 的版本资料…');
         const meta=await metadata(root,plugin.name); checkedUpdates=true;
-        const candidates=Object.entries(meta.versions||{}).filter(([v,m])=>semver.valid(v)&&!m.deprecated&&m.dist?.integrity&&m.dist?.tarball&&compatibility(m,target).ok)
+        const candidates=Object.entries(meta.versions||{}).filter(([v,m])=>eligible(v)&&!m.deprecated&&m.dist?.integrity&&m.dist?.tarball&&compatibility(m,target).ok)
           .sort(([a],[b])=>semver.rcompare(a,b));
         for(const [version,pkg] of candidates) {
           if(Object.keys(pkg.dependencies||{}).some(n=>n.startsWith('@deepseek-ai/'))) continue;
-          const recorded=options.versions?.find(p=>p.name===plugin.name)?.version;
-          if(recorded && version!==recorded)continue;
-          if(verdict.ok && !recorded && !semver.gt(version,plugin.version))continue;
           replacement={version,peers:pkg.peerDependencies||{}}; break;
         }
       } catch(error) {failure=error.message;}
@@ -221,7 +315,7 @@ async function applyPlugins(root,home,changes) {
     // A rollback can restore an older disabled flag. Reconcile only the control
     // field, preserving the snapshot's configuration and unknown YAML tags.
     if(yaml.isSeq(patch.contents)) for(const row of patch.contents.items) {
-      if(!yaml.isMap(row) || !item.ids.includes(row.get('id'))) continue;
+      if(!yaml.isMap(row) || (!item.ids.includes(row.get('id')) && row.get('name')!==item.name)) continue;
       if(!item.enabled || item.action==='suspend') row.set('disabled',true);
       else row.delete('disabled');
     }
@@ -243,10 +337,10 @@ async function applyPlugins(root,home,changes) {
       if(name.startsWith('.')) continue;
       if(name.startsWith('@')) {
         for(const child of await fs.promises.readdir(path.join(source,'node_modules',name))) {
-          const full=name+'/'+child; if(full===item.name) continue;
+          const full=name+'/'+child; if(full===item.name || S.exists(path.join(local,full))) continue;
           await S.copyTree(path.join(source,'node_modules',full),path.join(local,full));
         }
-      } else if(name!==item.name) await S.copyTree(path.join(source,'node_modules',name),path.join(local,name));
+      } else if(name!==item.name && !S.exists(path.join(local,name))) await S.copyTree(path.join(source,'node_modules',name),path.join(local,name));
     }
     pkg.dependencies[item.name]=item.targetVersion;
     if(lock) {
@@ -260,4 +354,19 @@ async function applyPlugins(root,home,changes) {
   if(yaml.isSeq(patch.contents)) await fs.promises.writeFile(patchFile,patch.toString());
   if(lock) await fs.promises.writeFile(lockFile,yaml.stringify(lock));
 }
-module.exports={inventory,compatibility,planPlugins,artifact,applyPlugins,packageName,relocateInstaller,enforceGraph};
+async function restoreControls(live, backup, changes) {
+  const file=path.join(live,'cordis.patch.yml');
+  if(!S.exists(file)||!S.exists(backup)) return;
+  const prior=yaml.parse(fs.readFileSync(backup,'utf8'),{logLevel:'silent'});
+  const current=yaml.parseDocument(fs.readFileSync(file,'utf8'));
+  const ids=new Set(changes.flatMap(item=>item.ids||[]));
+  if(!Array.isArray(prior)||!yaml.isSeq(current.contents))return;
+  for(const row of current.contents.items) {
+    if(!yaml.isMap(row)||(!ids.has(row.get('id'))&&!changes.some(p=>p.name===row.get('name'))))continue;
+    const old=prior.find(r=>r?.id===row.get('id'));
+    if(old && Object.hasOwn(old,'disabled'))row.set('disabled',old.disabled);
+    else row.delete('disabled');
+  }
+  await fs.promises.writeFile(file,current.toString());
+}
+module.exports={cacheInstalled,restoreControls,inventory,compatibility,planPlugins,artifact,applyPlugins,packageName,relocateInstaller,enforceGraph};

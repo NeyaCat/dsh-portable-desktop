@@ -39,7 +39,14 @@ function runtime(root, value) {
   const pkg = json(path.join(folder, 'node_modules/@deepseek-ai/dsh/package.json'));
   if (pkg.version !== value.version || !exists(path.join(folder, 'node_modules/@deepseek-ai/dsh/lib/bin.js'))) throw Error('运行包版本或入口不匹配');
   if (directory !== 'bundled' && json(path.join(folder, 'ready.json')).version !== value.version) throw Error('运行包未就绪');
-  return { root: folder, version: pkg.version, directory };
+  const ready = directory === 'bundled' ? {} : json(path.join(folder,'ready.json'));
+  let nodeExe;
+  if (ready.nodeDirectory) {
+    const pool = path.join(root,'runtimes/node');
+    nodeExe = inside(pool,path.relative(pool,path.join(root,ready.nodeDirectory,'node.exe')));
+    if (!exists(nodeExe)) throw Error('部署引用的 Node 缺失');
+  }
+  return { root: folder, version: pkg.version, directory, nodeExe, nodeVersion: nodeExe ? ready.nodeVersion : process.version };
 }
 function resolve(root = ROOT, pending = false) {
   const state = readState(root);
@@ -115,7 +122,7 @@ async function copyTree(source, destination, exclude = () => false) {
     else files.push([inside(source,relative),target]);
   }, exclude);
   let cursor=0;
-  await Promise.all(Array.from({length:12},async()=>{while(cursor<files.length){const [from,to]=files[cursor++];await fsp.copyFile(from,to,fs.constants.COPYFILE_EXCL);}}));
+  await Promise.all(Array.from({length:12},async()=>{while(cursor<files.length){const [from,to]=files[cursor++];await fsp.copyFile(from,to,fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);}}));
   for (const [target, link] of links) await fsp.symlink(path.relative(path.dirname(target), link), target, (await fsp.stat(link)).isDirectory() ? 'junction' : 'file');
 }
 async function space(root, needed) {

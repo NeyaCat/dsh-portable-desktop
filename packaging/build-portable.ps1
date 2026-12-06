@@ -272,7 +272,7 @@ try {
     Write-Step 'Writing launcher and documentation'
     foreach ($script in @('update-worker.cjs', 'download-progress.cjs', 'environment-store.cjs',
         'switch-transaction.cjs', 'plugin-resolver.cjs', 'environment-cleanup.cjs',
-        'first-run.cjs', 'install-plugins.cjs', 'plugin-catalog.cjs', 'portable-plugin-adapters.cjs', 'repair-http-proxy.cjs', 'cache-cleanup.cjs', 'version-transition.cjs')) {
+        'node-pool.cjs', 'first-run.cjs', 'install-plugins.cjs', 'plugin-catalog.cjs', 'portable-plugin-adapters.cjs', 'repair-http-proxy.cjs', 'cache-cleanup.cjs', 'version-transition.cjs', 'probe-loader.cjs', 'version-removal.cjs')) {
         Copy-Item -LiteralPath (Join-Path $repo "desktop\$script") -Destination (Join-Path $payload 'desktop') -Force
     }
     # Exercise the real worker from the staged package, without network or user data.

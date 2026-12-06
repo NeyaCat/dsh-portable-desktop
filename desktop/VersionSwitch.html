@@ -52,7 +52,7 @@ footer{padding:6px 20px;background:transparent}.actions{gap:8px}#status{font-siz
 <main id="content"><header><div class="eyebrow">DEEPSEEK HARNESS</div><h1>DSH 版本切换</h1><p>选择版本，确认插件变化，后台准备后重启应用。</p><div class="summary"><div class="current"><label id="current-label">当前版本</label><strong id="current">读取中…</strong></div><div><label>下次启动</label><strong id="next">读取中…</strong></div></div></header>
 <div class="sticky-tools"><div class="toolbar"><input id="search" aria-label="搜索版本" placeholder="搜索版本号…" autocomplete="off"><span id="count">查询中</span><button id="refresh">刷新版本</button></div>
 <div class="toolbar"><button id="releases-tab">发行版本</button><button id="env-tab">版本记录 / 恢复点</button><button id="cleanup-cache">清理缓存</button><button id="cancel-pending" hidden>取消待切换</button><button id="recover" hidden>恢复上一版本</button></div>
-</div><section id="plan" hidden style="border:1px solid var(--accent);border-radius:var(--radius);padding:18px;margin-bottom:16px"><h2 id="plan-title"></h2><p id="data-notice"></p><p id="validation"></p><div id="changes"></div><label id="fresh-option" hidden style="display:block;margin:14px 0"><input type="checkbox" id="fresh-plugins"> 新增插件若有兼容版本，按默认配置带回（其原有私有数据仍留在新环境）</label><label style="display:block;margin:14px 0"><input type="checkbox" id="ack"> 我已了解上述插件与数据变化</label><button id="confirm-plan">确认并后台准备</button><button id="dismiss-plan">暂不处理</button></section><section id="env-list" hidden></section><section id="list" aria-label="发行版本"><div class="empty">正在加载官方版本列表…</div></section></main>
+</div><section id="plan" hidden style="border:1px solid var(--accent);border-radius:var(--radius);padding:18px;margin-bottom:16px"><h2 id="plan-title"></h2><p id="data-notice"></p><p id="validation"></p><div id="changes"></div><label id="fresh-option" hidden style="display:block;margin:14px 0"><input type="checkbox" id="fresh-plugins"> 新增插件若有兼容版本，按默认配置带回（其原有私有数据仍留在新环境）</label><label style="display:block;margin:14px 0"><input type="checkbox" id="ack"> 我接受此次切换结果</label><button id="confirm-plan">确认切换</button><button id="dismiss-plan">保留当前版本</button></section><section id="env-list" hidden></section><section id="list" aria-label="发行版本"><div class="empty">正在加载官方版本列表…</div></section></main>
 <progress id="progress" aria-label="当前操作进度" hidden></progress><footer><div class="actions"><p id="status" role="status" aria-live="polite">正在连接版本服务…</p></div><p class="note">来自官方 npm · 已隐藏弃用版本；未弃用不代表持续维护。切换前保存恢复点；无法安全迁移的数据不会自动覆盖。</p></footer>
 <script>
 const $=id=>document.getElementById(id), send=message=>window.chrome.webview.postMessage(message);
@@ -67,27 +67,57 @@ let cleanupTicket=null;
 // JSON skin keys from the host cache -> the CSS custom properties above.
 const THEME={bg:'--bg',surface:'--surface',surface2:'--surface-2',surface3:'--surface-3',text:'--text',muted:'--muted',tertiary:'--tertiary',accent:'--accent',soft:'--soft',onAccent:'--on-accent',border:'--border',hover:'--hover',focus:'--focus',danger:'--danger',success:'--success',warn:'--warn',radiusSm:'--radius-sm',radius:'--radius',radiusLg:'--radius-lg',font:'--font',fontSize:'--font-size',shadow:'--shadow',wallpaper:'--wallpaper'};
 function applySkin(theme){if(!theme)return;for(const key in THEME){const value=theme[key];if(typeof value==='string'&&value)document.documentElement.style.setProperty(THEME[key],value)}document.documentElement.style.colorScheme=theme.scheme==='light'?'light':'dark';document.documentElement.dataset.scheme=theme.scheme==='light'?'light':'dark'}
-function buttons(){ $('refresh').disabled=busy; for(const b of document.querySelectorAll('.analyze'))b.disabled=busy||b.dataset.compatible!=='true'; $('progress').hidden=!busy; $('confirm-plan').disabled=busy||!$('ack').checked;for(const el of document.querySelectorAll('[data-env-action],#cancel-pending,#recover'))el.disabled=busy; }
+function buttons(){ $('refresh').disabled=busy; for(const b of document.querySelectorAll('.analyze'))b.disabled=busy||b.dataset.compatible!=='true'; $('progress').hidden=!busy; $('confirm-plan').disabled=busy||!$('ack').checked||!!currentPlan?.blocked;for(const el of document.querySelectorAll('[data-env-action],#cancel-pending,#recover'))el.disabled=busy; }
 function badge(text,active,danger){const el=document.createElement('span');el.className='badge'+(active?' active':'')+(danger?' danger':'');el.textContent=text;return el}
 function render(){
  $('current-label').textContent=running?'当前运行':'当前版本（DSH 未运行）'; $('current').textContent=running||next||'未知';$('next').textContent=next||'未知';
  const filtered=rows.filter(r=>r.version.toLowerCase().includes($('search').value.toLowerCase().trim()));$('count').textContent=filtered.length+' / '+rows.length+' 个版本';
  $('list').replaceChildren();
  for(const row of filtered){const el=document.createElement('div');el.tabIndex=0;el.setAttribute('role','group');el.setAttribute('aria-label','版本 '+row.version);el.className='row'+(row.version===(running||next)?' running':'');el.dataset.version=row.version;el.dataset.selected=String(chosen===row.version);
- const radio=document.createElement('span');radio.className='radio';const info=document.createElement('div');const name=document.createElement('div');name.className='version';name.textContent=row.version;const detail=document.createElement('div');detail.className='detail';detail.textContent=(row.published||'').slice(0,10)+' · '+row.channel;info.append(name,detail);const badges=document.createElement('div');badges.className='badges';
- if(row.version===(running||next))badges.append(badge(running?'当前运行':'当前版本',true));if(row.version===next&&next!==running&&running)badges.append(badge('下次启动',true));if(row.channel.includes('推荐'))badges.append(badge('推荐'));if(!row.compatible)badges.append(badge('Node 不兼容',false,true));
- const analyze=document.createElement('button');analyze.className='analyze';analyze.textContent='分析版本';analyze.dataset.compatible=String(row.compatible);analyze.setAttribute('aria-label','分析版本 '+row.version);analyze.onclick=e=>{e.stopPropagation();if(!busy&&row.compatible){chosen=row.version;operation('install:'+row.version)}};el.append(radio,info,badges,analyze);el.onkeydown=e=>{if(e.target===el&&(e.key==='Enter'||e.key===' ')){e.preventDefault();el.click()}};el.onclick=()=>{if(!busy){chosen=row.version;render();$('list').querySelector('[data-selected=true]')?.focus({preventScroll:true})}};$('list').append(el);}
+ const radio=document.createElement('span');radio.className='radio';const info=document.createElement('div');const name=document.createElement('div');name.className='version';name.textContent=row.version;const detail=document.createElement('div');detail.className='detail';detail.textContent=[row.channel,(row.published||'').slice(0,10)].filter(Boolean).join(' · ');info.append(name,detail);const badges=document.createElement('div');badges.className='badges';
+ if(row.local)badges.append(badge('已安装'));if(row.version===(running||next))badges.append(badge(running?'当前运行':'当前版本',true));if(row.version===next&&next!==running&&running)badges.append(badge('下次启动',true));if(row.isLatest)badges.append(badge('官方 latest'));if(!row.compatible)badges.append(badge('Node 不兼容',false,true));
+ const analyze=document.createElement('button');analyze.className='analyze';analyze.textContent=row.local?'切换版本':'分析版本';analyze.dataset.compatible=String(row.compatible);analyze.setAttribute('aria-label',analyze.textContent+' '+row.version);analyze.onclick=e=>{e.stopPropagation();if(!busy&&row.compatible){chosen=row.version;operation('install:'+row.version)}};el.append(radio,info,badges,analyze);
+ if(row.removable && row.version!==running && row.version!==next && row.version!==envData?.environments?.find(e=>e.active)?.version){
+   const remove=envButton('删除下载','remove-preview:'+row.version);
+   remove.setAttribute('aria-label','删除下载版本 '+row.version);
+   remove.onclick=e=>{e.stopPropagation();operation('remove-preview:'+row.version)};el.append(remove);
+ }
+ el.onkeydown=e=>{if(e.target===el&&(e.key==='Enter'||e.key===' ')){e.preventDefault();el.click()}};el.onclick=()=>{if(!busy){chosen=row.version;render();$('list').querySelector('[data-selected=true]')?.focus({preventScroll:true})}};$('list').append(el);}
  if(!filtered.length){const empty=document.createElement('div');empty.className='empty';empty.textContent=rows.length?'没有匹配的版本':'暂无版本，请刷新重试';$('list').append(empty)}buttons();
 }
 $('search').oninput=render;$('refresh').onclick=()=>send('refresh');
 function operation(command){if(busy)return;busy=true;buttons();send(command)}
-$('ack').onchange=buttons;$('confirm-plan').onclick=()=>{if(currentPlan&&$('ack').checked)operation('prepare:'+currentPlan.id+($('fresh-plugins').checked?':fresh':''))};$('dismiss-plan').onclick=()=>{$('plan').hidden=true};
+$('ack').onchange=buttons;$('confirm-plan').onclick=()=>{if(currentPlan&&!$('confirm-plan').disabled)operation('prepare:'+currentPlan.id+($('fresh-plugins').checked?':fresh':''))};$('dismiss-plan').onclick=()=>{$('plan').hidden=true};
 $('releases-tab').onclick=()=>{$('list').hidden=false;$('env-list').hidden=true};
 $('env-tab').onclick=()=>{$('list').hidden=true;$('env-list').hidden=false;operation('environments')};
 $('cancel-pending').onclick=()=>operation('cancel');
 $('cleanup-cache').onclick=()=>operation('cleanup-preview');
 $('recover').onclick=()=>{if(confirm('将切换上一版本的程序和插件代码，保留当前配置与会话。请先关闭 DSH。继续？'))operation('recover')};
-function showPlan(plan){currentPlan=plan;$('plan').hidden=false;$('ack').checked=false;$('fresh-plugins').checked=false;$('fresh-option').hidden=!plan.changes.some(c=>c.freshAction);$('plan-title').textContent='切换到 '+plan.target.version+' · '+(plan.schemaVersion===2?'保留配置切换版本':plan.mode==='strict'?'旧格式恢复':'兼容切换');$('data-notice').textContent=plan.dataNotice;$('validation').textContent=plan.validation+(plan.configDifferences?.length?' 配置存在差异：'+plan.configDifferences.join('、')+'；将使用所选恢复点配置，当前配置仍保留。':'');$('changes').replaceChildren();const labels={keep:'保留',replace:'替换',suspend:'暂停',disabled:'保持禁用'};for(const c of plan.changes){const p=document.createElement('p');p.style.marginTop='10px';p.textContent=labels[c.action]+' · '+c.name+' '+c.version+(c.targetVersion?' → '+c.targetVersion:'')+'：'+c.reason;$('changes').append(p)}buttons();$('content').scrollTop=0;}
+function showPlan(plan){currentPlan=plan;$('plan').hidden=false;$('ack').checked=false;$('fresh-plugins').checked=false;$('fresh-option').hidden=!plan.changes.some(c=>c.freshAction);$('plan-title').textContent='切换到 '+plan.target.version+' · 插件启动结果';$('data-notice').textContent=plan.dataNotice;$('validation').textContent=plan.validation+(plan.configDifferences?.length?' 配置存在差异：'+plan.configDifferences.join('、')+'；将使用所选恢复点配置，当前配置仍保留。':'');$('changes').replaceChildren();
+ const groups=new Map();
+ for(const c of plan.changes){
+   if(!c.hasPluginSurface && !c.missing)continue;
+   const title=c.action==='disabled'?'已禁用（跳过测试）':c.action==='suspend'?'不支持':c.observedState==='live'?'支持':'未取得启动结果';
+   if(!groups.has(title))groups.set(title,[]);
+   groups.get(title).push(c);
+ }
+ for(const title of ['不支持','支持','已禁用（跳过测试）','未取得启动结果']){
+   if(!groups.has(title))continue;
+   const heading=document.createElement('h3');
+   heading.textContent=title+' · '+groups.get(title).length;
+   $('changes').append(heading);
+   for(const c of groups.get(title)){
+     const row=document.createElement('div');
+     row.style.margin='7px 0';
+     row.textContent=c.name+' '+(c.targetVersion||c.version||'');
+     if(title==='不支持'){
+       const reason=document.createElement('div');reason.className='detail';
+       reason.textContent=c.reason;row.append(reason);
+     }
+     $('changes').append(row);
+   }
+ }
+ buttons();$('content').scrollTop=0;}
 function envButton(text,command){const b=document.createElement('button');b.textContent=text;b.dataset.envAction='true';b.onclick=()=>operation(command);return b}
 function showEnvironments(data){envData=data;$('cancel-pending').hidden=!data.state?.pending;$('recover').hidden=!data.state?.previous;$('env-list').replaceChildren();
  for(const env of data.environments){const card=document.createElement('div');card.className='row';card.style.display='block';const title=document.createElement('strong');title.textContent=env.version+' · '+(env.active?'当前环境':env.previous?'上一环境':'保留环境')+' · '+env.createdAt.slice(0,19);card.append(title);if(!env.active&&['healthy','existing'].includes(env.health)){const open=envButton('切换此版本','open-environment:'+env.id);open.onclick=()=>{if(confirm('将获取此版本对应的兼容插件，保留当前会话与配置。请先关闭 DSH，再继续。'))operation('open-environment:'+env.id)};card.append(open)}for(const p of env.plugins||[]){const line=document.createElement('p');line.textContent=p.name+' '+p.version+(p.suspended?' · 已暂停：'+p.reason:p.enabled?'':' · 已禁用');if(env.active)line.append(envButton(data.policies?.[p.name]?.pinned?'解除固定':'固定版本','pin:'+p.name+':'+!data.policies?.[p.name]?.pinned));card.append(line)}$('env-list').append(card)}
@@ -98,6 +128,15 @@ window.chrome.webview.addEventListener('message',({data:m})=>{
  if(m.type==='plan')showPlan(m.plan);
  if(m.type==='plan-done'){$('plan').hidden=true;currentPlan=null;}
  if(m.type==='environments')showEnvironments(m.data);
+ if(m.type==='remove-preview'){
+   const p=m.data,lines=['删除 DSH '+p.version+' 的全部 '+p.runtimeDirs.length+' 份下载？',
+     '同时移除 '+p.removedEnvs.length+' 条部署记录、'+p.removedSnapshots.length+' 个恢复点索引和 '+p.plans+' 条版本计划。'];
+   if(p.plugins.length)lines.push('删除独占插件缓存：'+p.plugins.join('、'));
+   if(p.nodes.length)lines.push('删除无人引用的旧 Node：'+p.nodes.join('、'));
+   if(p.keptNodes.length)lines.push('保留的共享 Node：'+p.keptNodes.join('、'));
+   lines.push('当前环境使用 Node '+p.currentNode+'。会话和个人配置保留。');
+   if(confirm(lines.join('\n')))operation('remove-version:'+p.version+':'+p.token);
+ }
  if(m.type==='cleanup-preview')cleanupTicket=m.data;
  if(m.type==='theme')applySkin(m.theme);
  if(m.type==='catalog'){rows=m.data.versions;next=m.data.selected.version;running=m.running;chosen=chosen||running||next;render();}
